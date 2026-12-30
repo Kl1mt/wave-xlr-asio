@@ -1,0 +1,22 @@
+Version 3
+- latency_test.exe measures the real round trip and can save it, so that the DAW lines up recordings.
+- The reported latency no longer includes WASAPI's "stream latency". On the Wave XLR that was always
+  exactly one buffer, so the same buffer was probably counted twice.
+- 192 samples is the default buffer. 144 stuttered with FL Studio on the PC this was tested on.
+- No extra safety margin when the DAW is too slow or the device lost data. It only added latency.
+- log.txt shows missed output, how long the DAW needs per buffer and how late the input was.
+- The settings file and the log explain why 44100 Hz does not work.
+
+Version 2 - changes to https://github.com/4kiy0/FREE-ASIO-FOR-ELGATO-WAVE-XLR (commit 2893587, MIT)
+1. Input is read with GetBuffer only. Version 1 used GetNextPacketSize, which Microsoft
+   documents as not working on exclusive-mode streams.
+2. The delay stays constant. Version 1 gained one buffer of latency per hiccup without telling
+   the DAW. The driver now measures the queue at start-up and re-aligns it after a hiccup.
+   If the input is repeatedly late it adds one buffer of margin and tells the DAW.
+3. Stopping works under overload, and memory is never freed while the audio thread uses it.
+4. Invalid samples (NaN) from a plugin become silence instead of full volume.
+5. Device names are compared without case, spaces and punctuation, so "Elgato Wave:XLR" (the
+   original) is found. Wave Link's virtual devices are skipped.
+Also: SafetyPeriods defaults to 0 and has a defined effect; stale events are cleared on restart;
+messages are in English; the driver is called "Wave XLR ASIO"; the buffering code is in
+src/engine.h with tests.

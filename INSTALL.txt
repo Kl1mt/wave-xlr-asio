@@ -1,0 +1,40 @@
+WAVE XLR ASIO - VERSION 3
+=========================
+Windows 10/11, 64-bit. Elgato Wave XLR with Elgato's own driver installed.
+Early version. Turn your headphones down for the first try.
+
+While your DAW uses this driver, nothing else can use the Wave XLR. Wave Link must be closed, so
+Discord and system sound stay silent if they go through Wave Link's "Elgato Virtual Audio".
+
+1. PREPARE WINDOWS (once)
+   a) Quit Wave Link (tray icon > Quit).
+   b) Press Win+R, type  mmsys.cpl , press Enter.
+   c) Playback tab: Headphones (Elgato Wave:XLR) > Properties > Advanced:
+      tick "Allow applications to take exclusive control of this device".
+   d) Recording tab: Mic In (Elgato Wave:XLR): same setting.
+
+2. INSTALL OR UPDATE
+   Close your DAW. Unzip everything, right-click install.bat > Run as administrator.
+   "DllRegisterServer ... succeeded" means it worked. An update keeps your settings.
+
+3. SELECT IT
+   In your DAW choose ASIO, "Wave XLR ASIO" and 48000 Hz.
+
+4. SETTINGS
+   Open them from the DAW's ASIO panel button, or edit %APPDATA%\WaveXLR-ASIO\config.ini:
+     BufferFrames   192 = default. Stutter? Try 256 or 384. No stutter? Try 160.
+     SafetyPeriods  0 = lowest latency. 1 helps only if the mic crackles, not against stutter.
+     SampleRate     keep 48000. The Wave XLR refuses 44100 in this mode.
+   Then re-select the driver or restart the DAW.
+
+5. MEASURE THE REAL LATENCY (optional)
+   Close the DAW, run latency_test.exe and follow the steps on screen. Keep the headphones off your
+   ears. If you save the result, your DAW can line up recordings correctly.
+
+6. IF IT DOES NOT WORK
+   %APPDATA%\WaveXLR-ASIO\log.txt lists every device found, any error, and a summary per run.
+   - "not found": copy the device name from the log into InputMatch / OutputMatch.
+   - "Cannot open ... exclusively": Wave Link, Discord, OBS or a browser still uses the device.
+
+7. REMOVE
+   Close the DAW, right-click uninstall.bat > Run as administrator.

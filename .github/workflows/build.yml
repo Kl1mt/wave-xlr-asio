@@ -1,0 +1,45 @@
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Buffering
+        run: g++ -std=c++17 -O2 -Wall -Wextra -fsanitize=address,undefined tests/engine_test.cpp -o engine_test && ./engine_test
+      - name: Latency detector
+        run: g++ -std=c++17 -O2 -Wall -Wextra tests/latency_test_unit.cpp -o latency_unit && ./latency_unit
+  windows-x64:
+    runs-on: windows-latest
+    permissions:
+      contents: write # to attach the zip to a release when a version tag is pushed
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -B build -A x64
+      - name: Build
+        run: cmake --build build --config Release
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory pkg | Out-Null
+          Copy-Item build/Release/WaveXlrAsio.dll, build/Release/latency_test.exe, install.bat, uninstall.bat, INSTALL.txt, CHANGES.txt, LICENSE pkg/
+          Compress-Archive -Path pkg/* -DestinationPath WaveXlrAsio-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WaveXlrAsio-x64
+          path: WaveXlrAsio-x64.zip
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: true
+          files: WaveXlrAsio-x64.zip
+          body: Early version. See INSTALL.txt in the zip, and please attach `%APPDATA%\WaveXLR-ASIO\log.txt` to reports.
