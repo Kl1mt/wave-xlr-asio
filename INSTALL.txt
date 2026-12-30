@@ -1,4 +1,4 @@
-WAVE XLR ASIO - VERSION 3
+WAVE XLR ASIO - VERSION 4
 =========================
 Windows 10/11, 64-bit. Elgato Wave XLR with Elgato's own driver installed.
 Early version. Turn your headphones down for the first try.

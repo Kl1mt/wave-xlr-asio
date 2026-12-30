@@ -1,3 +1,10 @@
+Version 4
+- Input that arrives a fraction of a millisecond late is waited for (1 ms at most). Version 3 added
+  a whole buffer of latency instead, on the test PC in almost every session.
+- If Windows wakes the driver a period late, it refills a second buffer when one is free. This may
+  help against the stutter at 144 and 160 samples.
+- log.txt shows late wake-ups, refilled buffers and how long the driver waited for input.
+
 Version 3
 - latency_test.exe measures the real round trip and can save it, so that the DAW lines up recordings.
 - The reported latency no longer includes WASAPI's "stream latency". On the Wave XLR that was always

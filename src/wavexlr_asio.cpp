@@ -37,7 +37,7 @@ static const wchar_t* kClsidStr    = L"{F80A5C59-659E-4A5A-89D5-021F0D235E48}";
 static const wchar_t* kDriverNameW = L"Wave XLR ASIO";
 static const char*    kDriverName  = "Wave XLR ASIO";
 static const wchar_t* kOldNameW    = L"Wave XLR MK2 ASIO"; // name used by version 1, same CLSID
-static const long     kDriverVersion = 3;
+static const long     kDriverVersion = 4;
 
 static const GUID kCLSID_MMDeviceEnumerator = {0xBCDE0395, 0xE52F, 0x467C, {0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E}};
 static const IID  kIID_IMMDeviceEnumerator  = {0xA95664D2, 0x9614, 0x4F35, {0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6}};
@@ -48,6 +48,10 @@ static const GUID kSubtypePCM   = {0x00000001, 0x0000, 0x0010, {0x80, 0x00, 0x00
 static const GUID kSubtypeFloat = {0x00000003, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}};
 static const PROPERTYKEY kPKEY_FriendlyName =
     {{0xa45c254e, 0xdf1c, 0x4efd, {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}}, 14};
+
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002 // Windows 10 1803
+#endif
 
 static HINSTANCE g_hInst = nullptr;
 static std::atomic<long> g_dllRefs{0};
@@ -505,6 +509,8 @@ private:
         long long periods = 0, hostCalls = 0;
         unsigned long long firstNs = 0, lastNs = 0, hostSumNs = 0, hostMaxNs = 0, waitingSinceNs = 0, lateMaxNs = 0;
         long hostOver = 0;
+        unsigned long long prevEventNs = 0, waitMaxNs = 0;
+        long waits = 0, lateWakes = 0, refilled = 0, refused = 0;
     };
 
     void setError(const char* m) {
@@ -605,12 +611,14 @@ private:
     DWORD workerMain() {
         threadId_ = GetCurrentThreadId();
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        timer_ = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
         setupHr_ = setupStreams();
         SetEvent(evSetup_);
         if (SUCCEEDED(setupHr_)) {
             HANDLE h[2] = {evStart_, evQuit_};
             while (WaitForMultipleObjects(2, h, FALSE, INFINITE) == WAIT_OBJECT_0) streamLoop();
         }
+        if (timer_) { CloseHandle(timer_); timer_ = nullptr; }
         cap_.release(); ren_.release();
         CoUninitialize();
         return 0;
@@ -677,6 +685,8 @@ private:
             Log(L"  output: %lld of %lld periods missed (%.2f%%)", missed, due, due ? 100.0 * (double)missed / (double)due : 0.0);
             Log(L"  DAW: %.2f ms per buffer on average, %.2f ms at most, too slow %ld times",
                 t.hostCalls ? (double)t.hostSumNs / 1e6 / (double)t.hostCalls : 0.0, (double)t.hostMaxNs / 1e6, t.hostOver);
+            Log(L"  wake-ups: %ld came a period late, %ld buffers refilled in time, %ld not possible", t.lateWakes, t.refilled, t.refused);
+            Log(L"  waited for input %ld times, %.2f ms at most", t.waits, (double)t.waitMaxNs / 1e6);
             Log(L"  input: %ld dropouts, late by %.2f ms at most, %ld gaps in the device, re-aligned -%ld/+%ld samples, margin %ld samples (raised %ld times)",
                 st.underruns, (double)t.lateMaxNs / 1e6, gaps_, st.dropped, st.padded, marginFrames_.load(), st.raises);
         }
@@ -751,10 +761,49 @@ private:
         bufIdx_ ^= 1;
     }
 
+    // The input packet usually arrives together with the playback event, sometimes a fraction of a
+    // millisecond after it. Waiting that long is far cheaper than keeping a whole extra buffer.
+    bool waitForInput() {
+        const unsigned long long t0 = NowNs(), limit = 1000000; // 1 ms
+        timing_.waits++;
+        bool ok = true;
+        if (timer_) { LARGE_INTEGER due; due.QuadPart = -(long long)(limit / 100); SetWaitableTimer(timer_, &due, 0, nullptr, nullptr, FALSE); }
+        while (ok && !stopping_ && engine_.inputShort() && NowNs() - t0 < limit) {
+            if (timer_) {
+                HANDLE h[2] = {cap_.event, timer_};
+                if (WaitForMultipleObjects(2, h, FALSE, 20) != WAIT_OBJECT_0) break;
+                ok = readCapture();
+            } else {
+                YieldProcessor();
+                if (WaitForSingleObject(cap_.event, 0) == WAIT_OBJECT_0) ok = readCapture();
+            }
+        }
+        if (timer_) CancelWaitableTimer(timer_);
+        timing_.waitMaxNs = std::max(timing_.waitMaxNs, NowNs() - t0);
+        return ok;
+    }
+
     bool processPeriod() {
+        // Playback events are not counted: if two fall together, only one arrives. A gap of about two
+        // periods means a second buffer may be free by now, so offer the device that one as well.
+        const unsigned long long now = NowNs();
+        const bool late = timing_.prevEventNs && (double)(now - timing_.prevEventNs) > 1.5e9 * ren_.frames / rate_;
+        timing_.prevEventNs = now;
+        if (!fillPeriod(false)) return false;
+        if (!late || engine_.calibrating()) return true;
+        timing_.lateWakes++;
+        if (engine_.needsCycle() && engine_.inputShort()) { timing_.refused++; return true; }
+        return fillPeriod(true);
+    }
+
+    bool fillPeriod(bool extra) {
         const UINT32 P = ren_.frames;
         BYTE* d = nullptr;
         HRESULT hr = ren_.render->GetBuffer(P, &d);
+        if (extra) {
+            if (FAILED(hr)) { timing_.refused++; return true; } // no second buffer free: nothing to do
+            timing_.refilled++;
+        }
         if (hr == AUDCLNT_E_BUFFER_TOO_LARGE) return ++notReady_ < 50; // buffer not free yet: wait for the next event
         if (FAILED(hr)) { Log(L"writing the output failed: 0x%08lX", (unsigned long)hr); return false; }
         notReady_ = 0;
@@ -767,7 +816,8 @@ private:
         timing_.lastNs = NowNs();
         if (!timing_.periods++) timing_.firstNs = timing_.lastNs;
         while (engine_.needsCycle()) {
-            if (stopping_) return SUCCEEDED(ren_.render->ReleaseBuffer(P, AUDCLNT_BUFFERFLAGS_SILENT));
+            const bool ok = !engine_.inputShort() || waitForInput();
+            if (!ok || stopping_) return SUCCEEDED(ren_.render->ReleaseBuffer(P, AUDCLNT_BUFFERFLAGS_SILENT)) && ok;
             runCycle();
         }
         FloatToDev(engine_.out().front(), d, (size_t)P * outCh_, ren_.container, ren_.isFloat);
@@ -806,6 +856,7 @@ private:
     Engine engine_;
     std::atomic<long> marginFrames_{0};
     Timing timing_;
+    HANDLE timer_ = nullptr; // high-resolution, owned by the audio thread; null on old Windows versions
     long gaps_ = 0;
     int notReady_ = 0;
     int bufIdx_ = 0;

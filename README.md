@@ -7,8 +7,15 @@ It is a small user-mode DLL on top of Elgato's own driver. It opens the device i
 exclusive mode, so audio skips the Windows mixer. It can't use a smaller buffer than Elgato's driver
 allows (144 samples, 3 ms).
 
-**Status: early version.** Version 2 was used with an original Wave XLR and FL Studio 2024. Version 3
+**Status: early version.** Version 3 was used with an original Wave XLR and FL Studio 2024. Version 4
 and the MK2 have not been tried on hardware yet. Reports are welcome, please attach `log.txt`.
+
+## What latency to expect
+
+Measured with `latency_test.exe` on an original Wave XLR (version 3, 192 samples, 48000 Hz): **39.6 ms**
+from microphone to headphones. The buffers are 8 ms of that. The other 32 ms are in Elgato's driver, USB
+and the device, where this driver can't change anything. To hear your own voice without delay, use the
+Wave XLR's built-in monitoring.
 
 ## Use it
 
@@ -29,7 +36,7 @@ Original Wave XLR, FL Studio 2024, version 2, 48000 Hz:
 | 160 (3.33 ms) | 3.6% |
 | 192 (4.00 ms) | 0.02% |
 
-That is why 192 is the default. A faster PC or a lighter project may manage less.
+That is why 192 is the default. The cause at 144 and 160 is not settled yet.
 
 ## Build
 

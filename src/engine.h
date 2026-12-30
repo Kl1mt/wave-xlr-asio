@@ -149,6 +149,8 @@ public:
     }
 
     bool needsCycle() const { return out_.frames() < P_; }
+    // The next cycle would drop out: worth waiting a moment for input that is only just late.
+    bool inputShort() const { return in_.frames() + (size_t)pendingPad_ < B_; }
 
     // Returns B input frames for the host. Call consumeInput() when done with them.
     const float* beginCycle() {

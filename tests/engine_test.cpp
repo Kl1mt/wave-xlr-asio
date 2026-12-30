@@ -17,13 +17,13 @@ struct Sim {
         e.configure(1, 1, B, P, P, safety, 48000); ren.push_back(std::vector<float>(P, 0.f));
         capacityIn = e.in().buf.capacity(); capacityOut = e.out().buf.capacity();
     }
-    enum { Late = 1, Stall = 2, Lose = 4 };
+    enum { Late = 1, Stall = 2, Lose = 4, Slight = 8 }; // Slight: just after the event, the driver can wait for it
     void step(int f = 0) {
         std::vector<float> fresh;
         if (period > 0) { std::vector<float> v(P); for (auto& x : v) x = (float)idx++; fresh = v; }
         if (alwaysAfter) { for (auto& k : late) held.push_back(k); late.clear(); if (!fresh.empty()) late.push_back(fresh); }
         else { if (!fresh.empty()) { if (f & Lose) lost++; else late.push_back(fresh); }
-               if (!(f & Late)) { for (auto& k : late) held.push_back(k); late.clear(); } }
+               if (!(f & (Late | Slight))) { for (auto& k : late) held.push_back(k); late.clear(); } }
         while (held.size() > 2) { held.pop_front(); lost++; }
         if (ren.empty()) now.assign(P, -1.f); else { now = ren.front(); ren.pop_front(); }
         ++period;
@@ -33,7 +33,10 @@ struct Sim {
         std::vector<float> o(P, 0.f);
         if (e.calibrating()) e.calibrate();
         else {
-            while (e.needsCycle()) { const float* s = e.beginCycle(); std::copy(s, s + B, e.out().append(B)); e.consumeInput(); ++hostCalls; }
+            while (e.needsCycle()) {
+                if ((f & Slight) && e.inputShort()) { for (auto& k : late) std::copy(k.begin(), k.end(), e.in().append(P)); late.clear(); }
+                const float* s = e.beginCycle(); std::copy(s, s + B, e.out().append(B)); e.consumeInput(); ++hostCalls;
+            }
             std::copy(e.out().front(), e.out().front() + P, o.begin()); e.out().consume(P); e.endPeriod();
         }
         ren.push_back(o);
@@ -94,6 +97,14 @@ int main() {
         Sim s(P, P, 0); s.run(100); const long d0 = s.delay(); std::mt19937 r(seed);
         for (int i = 0; i < 3000; ++i) { const unsigned x = r() % 30; if (x < 3) s.e.noteOverload(); s.step(x == 0 ? Sim::Late : x == 1 ? Sim::Stall : x == 2 ? Sim::Lose : 0); }
         s.run(300); CHECK(s.e.stats().underruns > 50 && s.e.stats().raises == 0 && s.delay() == d0, "seed %u overload: %ld raises, delay %ld -> %ld", seed, s.e.stats().raises, d0, s.delay());
+    }
+    // Input that is often only just late, from the first period on: waiting for it means no dropouts
+    // and no extra buffer, whatever the start-up calibration saw.
+    for (size_t B : {144, 192, 96}) for (int share : {2, 5, 50}) for (unsigned seed = 0; seed < 20; ++seed) {
+        Sim s(B, P, 0); std::mt19937 r(seed); auto go = [&](int n) { for (int i = 0; i < n; ++i) s.step((int)(r() % (unsigned)share) == 0 ? Sim::Slight : 0); };
+        go(3000); s.run(100);
+        Sim ref(B, P, 0); ref.run(300);
+        CHECK(s.e.stats().underruns == 0 && s.e.stats().raises == 0 && s.delay() == ref.delay(), "B=%zu 1/%d seed %u: %ld dropouts, %ld raises, delay %ld instead of %ld", B, share, seed, s.e.stats().underruns, s.e.stats().raises, s.delay(), ref.delay());
     }
     // one short burst of trouble must not cost latency for good
     { Sim s(P, P, 0); s.run(100); const long d0 = s.delay(); for (int i = 0; i < 3; ++i) { s.step(Sim::Late); s.run(3); } s.run(300); CHECK(s.delay() == d0 && s.e.stats().raises == 0, "burst raised latency"); }
